@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { MillionaireGame } from './millionaireGame';
 import { MoneyLadder } from './MoneyLadder';
-import type { Question } from '../../types/game-types'; // Import your TypeScript interface
+import type { Question } from '../../types/game-types';
 
 export const MillionaireView: React.FC = () => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -9,17 +9,19 @@ export const MillionaireView: React.FC = () => {
   
   const [currentStep, setCurrentStep] = useState(0);
   const [hasLost, setHasLost] = useState(false);
-  const [isLoading, setIsLoading] = useState(true); // Start true to load the first question
-  const [currentQuestion, setCurrentQuestion] = useState<Question | null>(null); // Dynamic state
+  const [isLoading, setIsLoading] = useState(true);
+  const [isValidating, setIsValidating] = useState(false); // Track answer verification state
+  const [currentQuestion, setCurrentQuestion] = useState<Question | null>(null);
+  const [aiExplanation, setAiExplanation] = useState<string | null>(null); // Store AI explanation
 
-  const MAX_QUESTIONS = 15; // Matches the 15 steps in your MoneyLadder
+  const MAX_QUESTIONS = 15;
   const isGameWon = currentStep >= MAX_QUESTIONS;
 
-  // 1. Fetch from the AI Quizmaster Endpoint
+  // 1. Fetch AI Question from Backend
   const fetchAIQuestion = async (step: number) => {
     setIsLoading(true);
+    setAiExplanation(null);
     try {
-      // Assuming you store your auth token in localStorage. Update this if you use cookies or context!
       const token = localStorage.getItem('token'); 
       const response = await fetch('http://localhost:5000/api/v1/games/millionaire/question', {
         method: 'POST',
@@ -39,7 +41,7 @@ export const MillionaireView: React.FC = () => {
       const data = await response.json();
       setCurrentQuestion(data);
     } catch (error) {
-      console.error("AI Error:", error);
+      console.error("AI Question Error:", error);
     } finally {
       setIsLoading(false);
     }
@@ -53,7 +55,6 @@ export const MillionaireView: React.FC = () => {
       });
       gameRef.current = game;
 
-      // Fetch the very first question when the component mounts
       fetchAIQuestion(0);
 
       return () => {
@@ -62,7 +63,7 @@ export const MillionaireView: React.FC = () => {
     }
   }, []);
 
-  // 2. Fetch to save the GameResult Endpoint
+  // 2. Save Game Result to Database
   const submitGameResult = async (finalStep: number) => {
     const finalScore = finalStep * 100; 
     const finalXP = finalStep * 10; 
@@ -91,28 +92,56 @@ export const MillionaireView: React.FC = () => {
     }
   };
 
-  const handleOptionClick = (selectedIndex: number) => {
-    if (!currentQuestion || hasLost || isGameWon || isLoading) return;
+  // 3. Validate Answer with Real-Time AI
+  const handleOptionClick = async (selectedIndex: number) => {
+    if (!currentQuestion || hasLost || isGameWon || isLoading || isValidating) return;
 
-    const isCorrect = selectedIndex === currentQuestion.correctAnswerIndex;
+    const selectedOptionText = currentQuestion.options[selectedIndex];
+    setIsValidating(true);
 
-    if (!isCorrect) {
-      if (gameRef.current) gameRef.current.submitAnswer(false);
-      submitGameResult(currentStep);
-    } else {
-      setIsLoading(true);
-      
-      setTimeout(() => {
-        if (gameRef.current) gameRef.current.submitAnswer(true);
-        
-        const nextStep = currentStep + 1;
-        if (nextStep >= MAX_QUESTIONS) {
-          setIsLoading(false);
-          submitGameResult(nextStep); // Player won! Save results.
-        } else {
-          fetchAIQuestion(nextStep); // Fetch the next question!
-        }
-      }, 1500); 
+    try {
+      const token = localStorage.getItem('token');
+      const response = await fetch('http://localhost:5000/api/v1/games/millionaire/validate', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${token}`
+        },
+        body: JSON.stringify({
+          question: currentQuestion.question,
+          selectedOption: selectedOptionText
+        })
+      });
+
+      if (!response.ok) throw new Error('Failed to validate answer');
+
+      const result = await response.json();
+      setAiExplanation(result.explanation);
+
+      if (!result.isCorrect) {
+        setIsValidating(false);
+        if (gameRef.current) gameRef.current.submitAnswer(false);
+        submitGameResult(currentStep);
+      } else {
+        // Switch immediately to loading state so the old question never flashes back
+        setIsLoading(true);
+        setIsValidating(false);
+
+        setTimeout(() => {
+          if (gameRef.current) gameRef.current.submitAnswer(true);
+          
+          const nextStep = currentStep + 1;
+          if (nextStep >= MAX_QUESTIONS) {
+            setIsLoading(false);
+            submitGameResult(nextStep);
+          } else {
+            fetchAIQuestion(nextStep);
+          }
+        }, 1500);
+      }
+    } catch (error) {
+      console.error("Validation Error:", error);
+      setIsValidating(false);
     }
   };
 
@@ -120,14 +149,13 @@ export const MillionaireView: React.FC = () => {
     setHasLost(false);
     setCurrentStep(0);
     setCurrentQuestion(null);
+    setAiExplanation(null);
     if (gameRef.current) {
       gameRef.current.reset();
     }
-    // Fetch a brand new starting question
     fetchAIQuestion(0);
   };
 
-  // The JSX block remains exactly the same!
   return (
     <div style={{ display: 'flex', width: '100vw', height: '100vh', backgroundColor: '#16171d' }}>
       <div style={{ flex: 1, position: 'relative', display: 'flex', flexDirection: 'column', padding: '2rem' }}>
@@ -143,8 +171,13 @@ export const MillionaireView: React.FC = () => {
           {hasLost && (
             <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '1rem' }}>
               <div style={{ color: '#ff4a4a', fontSize: '2rem', textAlign: 'center', fontWeight: 'bold' }}>
-                  Game Over! Try Again.
+                  Game Over!
               </div>
+              {aiExplanation && (
+                <div style={{ color: '#9ca3af', fontSize: '1rem', textAlign: 'center', maxWidth: '600px', fontStyle: 'italic' }}>
+                  "{aiExplanation}"
+                </div>
+              )}
               <button 
                 onClick={handleResetGame}
                 style={{
@@ -188,13 +221,13 @@ export const MillionaireView: React.FC = () => {
             </div>
           )}
 
-          {isLoading && !hasLost && !isGameWon && (
+          {(isLoading || isValidating) && !hasLost && !isGameWon && (
             <div style={{ color: '#aa3bff', fontSize: '1.5rem', textAlign: 'center', fontWeight: 'bold', fontStyle: 'italic' }}>
-                The AI Quizmaster is generating your next question...
+                {isValidating ? "Validating answer with AI..." : "The AI Quizmaster is generating your next question..."}
             </div>
           )}
 
-          {!isLoading && !hasLost && !isGameWon && currentQuestion && (
+          {!isLoading && !isValidating && !hasLost && !isGameWon && currentQuestion && (
             <>
               <div style={{ background: '#1f2028', padding: '1.5rem', borderRadius: '8px', border: '1px solid #2e303a', color: '#f3f4f6', fontSize: '1.25rem', textAlign: 'center' }}>
                 {currentQuestion.question}
@@ -210,19 +243,19 @@ export const MillionaireView: React.FC = () => {
                       border: '1px solid #2e303a',
                       padding: '1rem',
                       borderRadius: '6px',
-                      cursor: isLoading ? 'not-allowed' : 'pointer',
+                      cursor: (isLoading || isValidating) ? 'not-allowed' : 'pointer',
                       fontSize: '1rem',
                       textAlign: 'left',
                       transition: 'all 0.2s'
                     }}
                     onMouseEnter={(e) => {
-                      if (!isLoading) {
+                      if (!isLoading && !isValidating) {
                         e.currentTarget.style.borderColor = '#aa3bff';
                         e.currentTarget.style.color = '#aa3bff';
                       }
                     }}
                     onMouseLeave={(e) => {
-                      if (!isLoading) {
+                      if (!isLoading && !isValidating) {
                         e.currentTarget.style.borderColor = '#2e303a';
                         e.currentTarget.style.color = '#9ca3af';
                       }
