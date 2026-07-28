@@ -4,9 +4,10 @@ import { MoneyLadder } from './MoneyLadder';
 import type { Question } from '../../types/game-types'; // Import your TypeScript interface
 
 export const MillionaireView: React.FC = () => {
+  const [gameStats, setGameStats] = useState<{ newStreak: number; leaderboardPosition: number | null } | null>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const gameRef = useRef<MillionaireGame | null>(null);
-  
+
   const [currentStep, setCurrentStep] = useState(0);
   const [hasLost, setHasLost] = useState(false);
   const [isLoading, setIsLoading] = useState(true); // Start true to load the first question
@@ -20,7 +21,7 @@ export const MillionaireView: React.FC = () => {
     setIsLoading(true);
     try {
       // Assuming you store your auth token in localStorage. Update this if you use cookies or context!
-      const token = localStorage.getItem('token'); 
+      const token = localStorage.getItem('token');
       const response = await fetch('http://localhost:5000/api/v1/games/millionaire/question', {
         method: 'POST',
         headers: {
@@ -64,20 +65,21 @@ export const MillionaireView: React.FC = () => {
 
   // 2. Fetch to save the GameResult Endpoint
   const submitGameResult = async (finalStep: number) => {
-    const finalScore = finalStep * 100; 
-    const finalXP = finalStep * 10; 
+    const finalScore = finalStep * 100;
+    const finalXP = finalStep * 10;
 
     const payload = {
       gameSlug: 'millionaire-challenge',
       score: finalScore,
       xp: finalXP,
-      keyStage: 'ks2', 
+      keyStage: 'ks2',
       subject: 'mixed'
     };
 
     try {
       const token = localStorage.getItem('token');
-      await fetch('http://localhost:5000/api/v1/games/results', {
+      const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000';
+      const response = await fetch(`${API_URL}/api/v1/games/results`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -85,7 +87,17 @@ export const MillionaireView: React.FC = () => {
         },
         body: JSON.stringify(payload)
       });
-      console.log("Successfully saved game result:", payload);
+
+      if (response.ok) {
+        const data = await response.json();
+        console.log("Successfully saved game result:", data);
+
+        // Save to backend's calculated streak and rank to display to user
+        setGameStats({
+          newStreak: data.newStreak,
+          leaderboardPosition: data.leaderboardPosition
+        });
+      }
     } catch (error) {
       console.error("Failed to save game result", error);
     }
@@ -101,10 +113,10 @@ export const MillionaireView: React.FC = () => {
       submitGameResult(currentStep);
     } else {
       setIsLoading(true);
-      
+
       setTimeout(() => {
         if (gameRef.current) gameRef.current.submitAnswer(true);
-        
+
         const nextStep = currentStep + 1;
         if (nextStep >= MAX_QUESTIONS) {
           setIsLoading(false);
@@ -112,7 +124,7 @@ export const MillionaireView: React.FC = () => {
         } else {
           fetchAIQuestion(nextStep); // Fetch the next question!
         }
-      }, 1500); 
+      }, 1500);
     }
   };
 
@@ -120,6 +132,8 @@ export const MillionaireView: React.FC = () => {
     setHasLost(false);
     setCurrentStep(0);
     setCurrentQuestion(null);
+    setGameStats(null);
+
     if (gameRef.current) {
       gameRef.current.reset();
     }
@@ -131,7 +145,7 @@ export const MillionaireView: React.FC = () => {
   return (
     <div style={{ display: 'flex', width: '100vw', height: '100vh', backgroundColor: '#16171d' }}>
       <div style={{ flex: 1, position: 'relative', display: 'flex', flexDirection: 'column', padding: '2rem' }}>
-        
+
         {/* Excalibur Engine Background Layer */}
         <div style={{ flex: 1, borderRadius: '8px', overflow: 'hidden', border: '1px solid #2e303a' }}>
           <canvas ref={canvasRef} style={{ width: '100%', height: '100%' }} />
@@ -139,13 +153,22 @@ export const MillionaireView: React.FC = () => {
 
         {/* Quiz UI Overlay Layer */}
         <div style={{ marginTop: '2rem', display: 'flex', flexDirection: 'column', gap: '1.5rem', zIndex: 10, minHeight: '200px', justifyContent: 'center' }}>
-          
+
           {hasLost && (
             <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '1rem' }}>
               <div style={{ color: '#ff4a4a', fontSize: '2rem', textAlign: 'center', fontWeight: 'bold' }}>
-                  Game Over! Try Again.
+                Game Over! Try Again.
               </div>
-              <button 
+
+              {/* Display the stats if they were returned from the backend */}
+              {gameStats && (
+                <div style={{ color: '#f3f4f6', fontSize: '1.2rem', textAlign: 'center', marginBottom: '1rem' }}>
+                  🔥 Current Streak: {gameStats.newStreak} days <br />
+                  🏆 Weekly Rank: {gameStats.leaderboardPosition ? `#${gameStats.leaderboardPosition}` : 'Unrnked'}
+                </div>
+              )}
+
+              <button
                 onClick={handleResetGame}
                 style={{
                   background: '#aa3bff',
@@ -159,7 +182,7 @@ export const MillionaireView: React.FC = () => {
                   boxShadow: '0 4px 14px rgba(170, 59, 255, 0.4)'
                 }}
               >
-                  Try Again
+                Try Again
               </button>
             </div>
           )}
@@ -167,9 +190,9 @@ export const MillionaireView: React.FC = () => {
           {isGameWon && (
             <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '1rem' }}>
               <div style={{ color: '#4aff4a', fontSize: '2rem', textAlign: 'center', fontWeight: 'bold' }}>
-                  Congratulations! You are a Virtual Millionaire!
+                Congratulations! You are a Virtual Millionaire!
               </div>
-              <button 
+              <button
                 onClick={handleResetGame}
                 style={{
                   background: '#10b981',
@@ -183,14 +206,14 @@ export const MillionaireView: React.FC = () => {
                   boxShadow: '0 4px 14px rgba(16, 185, 129, 0.4)'
                 }}
               >
-                  Play Again
+                Play Again
               </button>
             </div>
           )}
 
           {isLoading && !hasLost && !isGameWon && (
             <div style={{ color: '#aa3bff', fontSize: '1.5rem', textAlign: 'center', fontWeight: 'bold', fontStyle: 'italic' }}>
-                The AI Quizmaster is generating your next question...
+              The AI Quizmaster is generating your next question...
             </div>
           )}
 
@@ -240,7 +263,7 @@ export const MillionaireView: React.FC = () => {
 
         </div>
       </div>
-      
+
       <MoneyLadder currentStep={currentStep} />
     </div>
   );
