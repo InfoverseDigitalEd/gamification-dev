@@ -1,28 +1,38 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { MillionaireGame } from './millionaireGame';
 import { MoneyLadder } from './MoneyLadder';
-import type { Question } from '../../types/game-types'; // Import your TypeScript interface
+import type { Question } from '../../types/game-types';
+import { Leaderboard } from './Leaderboard';
 
 export const MillionaireView: React.FC = () => {
-  const [gameStats, setGameStats] = useState<{ newStreak: number; leaderboardPosition: number | null } | null>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const gameRef = useRef<MillionaireGame | null>(null);
-
+  
+  // --- STATE MANAGEMENT ---
   const [currentStep, setCurrentStep] = useState(0);
   const [hasLost, setHasLost] = useState(false);
-  const [isLoading, setIsLoading] = useState(true); // Start true to load the first question
-  const [currentQuestion, setCurrentQuestion] = useState<Question | null>(null); // Dynamic state
+  const [isLoading, setIsLoading] = useState(true);
+  const [currentQuestion, setCurrentQuestion] = useState<Question | null>(null);
+  const [leaderboardTrigger, setLeaderboardTrigger] = useState(0);
 
-  const MAX_QUESTIONS = 15; // Matches the 15 steps in your MoneyLadder
+  // Merged States for AI Validation and Uzo-chi's Leaderboard
+  const [isValidating, setIsValidating] = useState(false);
+  const [aiExplanation, setAiExplanation] = useState<string | null>(null);
+const [gameStats, setGameStats] = useState<{ xpEarned: number; newStreak: number; leaderboardPosition: number | null } | null>(null);
+
+  const MAX_QUESTIONS = 15;
   const isGameWon = currentStep >= MAX_QUESTIONS;
+  const [currentXP, setCurrentXP] = useState(0);
 
-  // 1. Fetch from the AI Quizmaster Endpoint
+  // 1. Fetch AI Question from Backend
   const fetchAIQuestion = async (step: number) => {
     setIsLoading(true);
+    setCurrentQuestion(null);
+    setAiExplanation(null);
     try {
-      // Assuming you store your auth token in localStorage. Update this if you use cookies or context!
-      const token = localStorage.getItem('token');
-      const response = await fetch('http://localhost:5000/api/v1/games/millionaire/question', {
+      const token = localStorage.getItem('token'); 
+      const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000';
+      const response = await fetch(`${API_URL}/api/v1/games/millionaire/question`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -40,7 +50,7 @@ export const MillionaireView: React.FC = () => {
       const data = await response.json();
       setCurrentQuestion(data);
     } catch (error) {
-      console.error("AI Error:", error);
+      console.error("AI Question Error:", error);
     } finally {
       setIsLoading(false);
     }
@@ -53,8 +63,6 @@ export const MillionaireView: React.FC = () => {
         setHasLost(lost);
       });
       gameRef.current = game;
-
-      // Fetch the very first question when the component mounts
       fetchAIQuestion(0);
 
       return () => {
@@ -63,16 +71,16 @@ export const MillionaireView: React.FC = () => {
     }
   }, []);
 
-  // 2. Fetch to save the GameResult Endpoint
+  // 2. Save Game Result to Database (Uzo-chi's XP logic)
   const submitGameResult = async (finalStep: number) => {
-    const finalScore = finalStep * 100;
-    const finalXP = finalStep * 10;
+    const finalScore = finalStep * 100; 
+    const finalXP = finalStep * 10; 
 
     const payload = {
       gameSlug: 'millionaire-challenge',
       score: finalScore,
       xp: finalXP,
-      keyStage: 'ks2',
+      keyStage: 'ks2', 
       subject: 'mixed'
     };
 
@@ -90,41 +98,67 @@ export const MillionaireView: React.FC = () => {
 
       if (response.ok) {
         const data = await response.json();
-        console.log("Successfully saved game result:", data);
-
-        // Save to backend's calculated streak and rank to display to user
         setGameStats({
+          xpEarned: finalXP,
           newStreak: data.newStreak,
           leaderboardPosition: data.leaderboardPosition
         });
+        setLeaderboardTrigger(prev => prev + 1); // Trigger leaderboard refresh
       }
     } catch (error) {
       console.error("Failed to save game result", error);
     }
   };
 
-  const handleOptionClick = (selectedIndex: number) => {
-    if (!currentQuestion || hasLost || isGameWon || isLoading) return;
+  // 3. Real-time AI Validation Endpoint
+  const handleOptionClick = async (selectedIndex: number) => {
+    if (!currentQuestion || hasLost || isGameWon || isLoading || isValidating) return;
 
-    const isCorrect = selectedIndex === currentQuestion.correctAnswerIndex;
+    const selectedOptionText = currentQuestion.options[selectedIndex];
+    setIsValidating(true);
 
-    if (!isCorrect) {
-      if (gameRef.current) gameRef.current.submitAnswer(false);
-      submitGameResult(currentStep);
-    } else {
-      setIsLoading(true);
+    try {
+      const token = localStorage.getItem('token');
+      const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000';
+      
+      const response = await fetch(`${API_URL}/api/v1/games/millionaire/validate`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${token}`
+        },
+        body: JSON.stringify({
+          question: currentQuestion.question,
+          selectedOption: selectedOptionText
+        })
+      });
 
-      setTimeout(() => {
-        if (gameRef.current) gameRef.current.submitAnswer(true);
+      if (!response.ok) throw new Error('Failed to validate answer');
 
-        const nextStep = currentStep + 1;
-        if (nextStep >= MAX_QUESTIONS) {
-          setIsLoading(false);
-          submitGameResult(nextStep); // Player won! Save results.
-        } else {
-          fetchAIQuestion(nextStep); // Fetch the next question!
-        }
-      }, 1500);
+      const result = await response.json();
+      setAiExplanation(result.explanation); // Resolves the TypeScript warning!
+
+      if (!result.isCorrect) {
+        if (gameRef.current) gameRef.current.submitAnswer(false);
+        submitGameResult(currentStep); // Save XP for what they got right before failing
+      } else {
+        setCurrentXP((prevXP) => prevXP + 10);
+
+        setTimeout(() => {
+          if (gameRef.current) gameRef.current.submitAnswer(true);
+          
+          const nextStep = currentStep + 1;
+          if (nextStep >= MAX_QUESTIONS) {
+            submitGameResult(nextStep); // Player won! Save results.
+          } else {
+            fetchAIQuestion(nextStep);
+          }
+        }, 1500);
+      }
+    } catch (error) {
+      console.error("Validation Error:", error);
+    } finally {
+      setIsValidating(false);
     }
   };
 
@@ -132,19 +166,38 @@ export const MillionaireView: React.FC = () => {
     setHasLost(false);
     setCurrentStep(0);
     setCurrentQuestion(null);
+    setAiExplanation(null);
     setGameStats(null);
-
+    setCurrentXP(0);
     if (gameRef.current) {
       gameRef.current.reset();
     }
-    // Fetch a brand new starting question
     fetchAIQuestion(0);
   };
 
-  // The JSX block remains exactly the same!
   return (
     <div style={{ display: 'flex', width: '100vw', height: '100vh', backgroundColor: '#16171d' }}>
       <div style={{ flex: 1, position: 'relative', display: 'flex', flexDirection: 'column', padding: '2rem' }}>
+        
+        {/* NEW: Live XP Badge during active gameplay */}
+        {!hasLost && !isGameWon && (
+          <div style={{ 
+            position: 'absolute', 
+            top: '2.5rem', 
+            right: '2.5rem', 
+            background: '#1f2028', 
+            padding: '0.5rem 1.5rem', 
+            borderRadius: '8px', 
+            border: '1px solid #4aff4a',
+            color: '#4aff4a',
+            fontWeight: 'bold',
+            fontSize: '1.25rem',
+            boxShadow: '0 4px 10px rgba(74, 255, 74, 0.2)',
+            zIndex: 20
+          }}>
+            ⭐ {currentXP} XP
+          </div>
+        )}
 
         {/* Excalibur Engine Background Layer */}
         <div style={{ flex: 1, borderRadius: '8px', overflow: 'hidden', border: '1px solid #2e303a' }}>
@@ -152,37 +205,72 @@ export const MillionaireView: React.FC = () => {
         </div>
 
         {/* Quiz UI Overlay Layer */}
-        <div style={{ marginTop: '2rem', display: 'flex', flexDirection: 'column', gap: '1.5rem', zIndex: 10, minHeight: '200px', justifyContent: 'center' }}>
+        <div style={{ marginTop: '2rem', display: 'flex', flexDirection: 'column', gap: '1.5rem', zIndex: 10, minHeight: '200px', justifyContent: 'center' }}></div>
+        {/* Excalibur Engine Background Layer */}
+        <div style={{ flex: 1, borderRadius: '8px', overflow: 'hidden', border: '1px solid #2e303a' }}>
+          <canvas ref={canvasRef} style={{ width: '100%', height: '100%' }} />
+        </div>
 
+        {/* Quiz UI Overlay Layer */}
+        <div style={{ marginTop: '2rem', display: 'flex', flexDirection: 'column', gap: '1.5rem', zIndex: 10, minHeight: '200px', justifyContent: 'center' }}>
+          
           {hasLost && (
             <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '1rem' }}>
               <div style={{ color: '#ff4a4a', fontSize: '2rem', textAlign: 'center', fontWeight: 'bold' }}>
-                Game Over! Try Again.
+                  Game Over!
               </div>
-
-              {/* Display the stats if they were returned from the backend */}
-              {gameStats && (
-                <div style={{ color: '#f3f4f6', fontSize: '1.2rem', textAlign: 'center', marginBottom: '1rem' }}>
-                  🔥 Current Streak: {gameStats.newStreak} days <br />
-                  🏆 Weekly Rank: {gameStats.leaderboardPosition ? `#${gameStats.leaderboardPosition}` : 'Unrnked'}
+              
+              {/* AI Explanation UI */}
+              {aiExplanation && (
+                <div style={{ color: '#9ca3af', fontSize: '1.1rem', textAlign: 'center', maxWidth: '600px', fontStyle: 'italic', marginBottom: '1rem' }}>
+                  "{aiExplanation}"
                 </div>
               )}
 
-              <button
+             {/* Uzo-chi's Leaderboard Stats UI */}
+              {gameStats && (
+                <div style={{ 
+                  background: '#1f2028', 
+                  padding: '1.5rem', 
+                  borderRadius: '8px', 
+                  border: '1px solid #aa3bff',
+                  display: 'flex',
+                  justifyContent: 'center', 
+                  gap: '3rem', 
+                  marginTop: '1rem',
+                  marginBottom: '1rem'
+                }}>
+                  {/* COLUMN 1: XP Earned */}
+                  <div style={{ textAlign: 'center' }}>
+                    <div style={{ color: '#9ca3af', fontSize: '0.9rem' }}>XP Earned</div>
+                    <div style={{ color: '#4aff4a', fontSize: '1.5rem', fontWeight: 'bold' }}>+{gameStats.xpEarned}</div>
+                  </div>
+                  
+                  {/* COLUMN 2: Current Streak */}
+                  <div style={{ textAlign: 'center' }}>
+                    <div style={{ color: '#9ca3af', fontSize: '0.9rem' }}>Current Streak</div>
+                    <div style={{ color: '#ffaa00', fontSize: '1.5rem', fontWeight: 'bold' }}>{gameStats.newStreak} 🔥</div>
+                  </div>
+                  
+                  {/* COLUMN 3: Weekly Rank */}
+                  <div style={{ textAlign: 'center' }}>
+                    <div style={{ color: '#9ca3af', fontSize: '0.9rem' }}>Weekly Rank</div>
+                    <div style={{ color: '#aa3bff', fontSize: '1.5rem', fontWeight: 'bold' }}>
+                      {gameStats.leaderboardPosition ? `#${gameStats.leaderboardPosition}` : 'Unranked'} 🏆
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              <button 
                 onClick={handleResetGame}
                 style={{
-                  background: '#aa3bff',
-                  color: '#fff',
-                  border: 'none',
-                  padding: '0.75rem 2rem',
-                  borderRadius: '6px',
-                  fontSize: '1.1rem',
-                  fontWeight: 'bold',
-                  cursor: 'pointer',
+                  background: '#aa3bff', color: '#fff', border: 'none', padding: '0.75rem 2rem',
+                  borderRadius: '6px', fontSize: '1.1rem', fontWeight: 'bold', cursor: 'pointer',
                   boxShadow: '0 4px 14px rgba(170, 59, 255, 0.4)'
                 }}
               >
-                Try Again
+                  Try Again
               </button>
             </div>
           )}
@@ -190,34 +278,46 @@ export const MillionaireView: React.FC = () => {
           {isGameWon && (
             <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '1rem' }}>
               <div style={{ color: '#4aff4a', fontSize: '2rem', textAlign: 'center', fontWeight: 'bold' }}>
-                Congratulations! You are a Virtual Millionaire!
+                  Congratulations! You are a Virtual Millionaire!
               </div>
-              <button
+
+              {/* Added Stats to the Win screen too! */}
+              {gameStats && (
+                <div style={{ background: '#1f2028', padding: '1rem 2rem', borderRadius: '8px', border: '1px solid #10b981', display: 'flex', gap: '2rem', marginBottom: '1rem' }}>
+                  <div style={{ textAlign: 'center' }}>
+                    <div style={{ color: '#9ca3af', fontSize: '0.9rem' }}>Final Streak</div>
+                    <div style={{ color: '#ffaa00', fontSize: '1.5rem', fontWeight: 'bold' }}>{gameStats.newStreak} 🔥</div>
+                  </div>
+                  <div style={{ textAlign: 'center' }}>
+                    <div style={{ color: '#9ca3af', fontSize: '0.9rem' }}>Weekly Rank</div>
+                    <div style={{ color: '#10b981', fontSize: '1.5rem', fontWeight: 'bold' }}>
+                      {gameStats.leaderboardPosition ? `#${gameStats.leaderboardPosition}` : 'Unranked'} 🏆
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              <button 
                 onClick={handleResetGame}
                 style={{
-                  background: '#10b981',
-                  color: '#fff',
-                  border: 'none',
-                  padding: '0.75rem 2rem',
-                  borderRadius: '6px',
-                  fontSize: '1.1rem',
-                  fontWeight: 'bold',
-                  cursor: 'pointer',
+                  background: '#10b981', color: '#fff', border: 'none', padding: '0.75rem 2rem',
+                  borderRadius: '6px', fontSize: '1.1rem', fontWeight: 'bold', cursor: 'pointer',
                   boxShadow: '0 4px 14px rgba(16, 185, 129, 0.4)'
                 }}
               >
-                Play Again
+                  Play Again
               </button>
             </div>
           )}
 
-          {isLoading && !hasLost && !isGameWon && (
+          {/* Combined Loading & Validating Text */}
+          {(isLoading || isValidating) && !hasLost && !isGameWon && (
             <div style={{ color: '#aa3bff', fontSize: '1.5rem', textAlign: 'center', fontWeight: 'bold', fontStyle: 'italic' }}>
-              The AI Quizmaster is generating your next question...
+                {isValidating ? "Validating answer with AI..." : "The AI Quizmaster is generating your next question..."}
             </div>
           )}
 
-          {!isLoading && !hasLost && !isGameWon && currentQuestion && (
+          {!isLoading && !isValidating && !hasLost && !isGameWon && currentQuestion && (
             <>
               <div style={{ background: '#1f2028', padding: '1.5rem', borderRadius: '8px', border: '1px solid #2e303a', color: '#f3f4f6', fontSize: '1.25rem', textAlign: 'center' }}>
                 {currentQuestion.question}
@@ -228,24 +328,19 @@ export const MillionaireView: React.FC = () => {
                     key={index}
                     onClick={() => handleOptionClick(index)}
                     style={{
-                      background: '#1f2028',
-                      color: '#9ca3af',
-                      border: '1px solid #2e303a',
-                      padding: '1rem',
-                      borderRadius: '6px',
-                      cursor: isLoading ? 'not-allowed' : 'pointer',
-                      fontSize: '1rem',
-                      textAlign: 'left',
+                      background: '#1f2028', color: '#9ca3af', border: '1px solid #2e303a',
+                      padding: '1rem', borderRadius: '6px', fontSize: '1rem', textAlign: 'left',
+                      cursor: (isLoading || isValidating) ? 'not-allowed' : 'pointer',
                       transition: 'all 0.2s'
                     }}
                     onMouseEnter={(e) => {
-                      if (!isLoading) {
+                      if (!isLoading && !isValidating) {
                         e.currentTarget.style.borderColor = '#aa3bff';
                         e.currentTarget.style.color = '#aa3bff';
                       }
                     }}
                     onMouseLeave={(e) => {
-                      if (!isLoading) {
+                      if (!isLoading && !isValidating) {
                         e.currentTarget.style.borderColor = '#2e303a';
                         e.currentTarget.style.color = '#9ca3af';
                       }
@@ -263,8 +358,8 @@ export const MillionaireView: React.FC = () => {
 
         </div>
       </div>
-
-      <MoneyLadder currentStep={currentStep} />
+      <Leaderboard refreshTrigger={leaderboardTrigger} />
+      <MoneyLadder currentStep={hasLost ? Math.max(0, currentStep - 1) : currentStep} />
     </div>
   );
 };
