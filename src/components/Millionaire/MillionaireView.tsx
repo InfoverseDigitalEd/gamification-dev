@@ -136,11 +136,12 @@ const [gameStats, setGameStats] = useState<{ xpEarned: number; newStreak: number
       if (!response.ok) throw new Error('Failed to validate answer');
 
       const result = await response.json();
-      setAiExplanation(result.explanation); // Resolves the TypeScript warning!
+      setAiExplanation(result.explanation); 
 
       if (!result.isCorrect) {
         if (gameRef.current) gameRef.current.submitAnswer(false);
-        submitGameResult(currentStep); // Save XP for what they got right before failing
+        submitGameResult(currentStep); 
+        setIsValidating(false); // Turn off here for a wrong answer
       } else {
         setCurrentXP((prevXP) => prevXP + 10);
 
@@ -149,17 +150,20 @@ const [gameStats, setGameStats] = useState<{ xpEarned: number; newStreak: number
           
           const nextStep = currentStep + 1;
           if (nextStep >= MAX_QUESTIONS) {
-            submitGameResult(nextStep); // Player won! Save results.
+            submitGameResult(nextStep); 
+            setIsValidating(false); // Turn off here if the game is won
           } else {
             fetchAIQuestion(nextStep);
+            setIsValidating(false); // Turn off here as fetchAIQuestion takes over with isLoading = true
           }
         }, 1500);
       }
     } catch (error) {
       console.error("Validation Error:", error);
-    } finally {
-      setIsValidating(false);
+      setIsValidating(false); // Turn off if the network request fails
     }
+    
+    // NOTE: The 'finally' block has been completely removed!
   };
 
   const handleResetGame = () => {
@@ -310,10 +314,10 @@ const [gameStats, setGameStats] = useState<{ xpEarned: number; newStreak: number
             </div>
           )}
 
-          {/* Combined Loading & Validating Text */}
+         {/* Combined Loading & Validating Text */}
           {(isLoading || isValidating) && !hasLost && !isGameWon && (
             <div style={{ color: '#aa3bff', fontSize: '1.5rem', textAlign: 'center', fontWeight: 'bold', fontStyle: 'italic' }}>
-                {isValidating ? "Validating answer with AI..." : "The AI Quizmaster is generating your next question..."}
+                {isValidating ? "Validating answer..." : "Generating your next question..."}
             </div>
           )}
 
